@@ -199,8 +199,10 @@
       <label class="small muted" id="qz-en-wrap"><input type="checkbox" id="qz-en"> English only</label>
       <button class="btn" id="qz-start">開始測驗</button>
       <button class="btn ghost" id="qz-review">練錯題（0）</button>
+      <button class="btn ghost" id="qz-voice">🎙 複製口試提示</button>
     </div>
     <p class="muted small" id="qz-en-note" style="margin:-6px 0 12px"></p>
+    <p class="small" id="qz-voice-note" role="status" style="margin:-6px 0 12px"></p>
     <div class="qwrap" id="qz-body"></div>
   </section>
 </main>
@@ -2982,6 +2984,57 @@ function updateEnNote(){
  }
 }
 
+/* 口試提示：把題庫（含答案、錯題標記）組成文字，貼到 Claude App 後用語音模式練習。
+   單章帶全部題目；「全部章節」錯題優先、其餘隨機，最多 VOICE_MAX 題，避免提示過長。 */
+const VOICE_MAX=30;
+function shuffled(a){a=a.slice();for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
+function voicePrompt(v){
+ const en=qzEnOn(), w=store.get().wrong||{}, seen=new Set();
+ const all=quizPool(v).filter(q=>{const k=wrongKey(q.cn,q);if(seen.has(k))return false;seen.add(k);return true;});
+ const isW=q=>!!w[wrongKey(q.cn,q)];
+ const list=[...shuffled(all.filter(isW)),...shuffled(all.filter(q=>!isW(q)))].slice(0,v==='all'?VOICE_MAX:all.length);
+ const rules=en?`You are my CSCS oral exam coach. I am cooking, so I can only listen and speak.
+Rules:
+1. Ask only from the question bank below, in order. Do not invent new questions.
+2. Ask one question at a time, then stop and wait for my answer. Never reveal the answer first.
+3. Rephrase each item as an open question without reading the options. If it makes no sense without them, read the options briefly.
+4. Judge my answer against the bank's answer and explanation: correct, partly correct, or incorrect. Then add one or two sentences.
+5. If I miss a question, ask it again in different words a few questions later.
+6. "Hint" = give a clue, "skip" = next question, "repeat" = say it again, "stop" = finish.
+7. When we finish, list the questions I missed, with chapter numbers.
+Items marked [MISSED] are ones I got wrong before. Speak English. Start with the first question now.`
+:`你是我的 CSCS 考試口試教練。我正在切菜，只能用聽和說的。
+規則：
+1. 只能從下面的題庫出題，照順序問，不要自己編新題目。
+2. 一次只問一題，問完就停，等我回答。不要先透露答案。
+3. 把題目改成開放式問法，不要唸選項；如果少了選項就聽不懂題目，再簡短唸出選項。
+4. 依題庫的答案和解析判斷我說的是對、部分對或錯，再用一兩句補充重點。
+5. 我答錯的題目，隔幾題後換個問法再問一次。
+6. 我說「提示」就給線索，「跳過」就換題，「重複」就再唸一次，「結束」就停止。
+7. 結束時，列出我答錯的題目和章號。
+標示【錯過】的是我以前答錯的題目。請說台灣中文，專有名詞講英文。現在開始第一題。`;
+ const items=list.map((q,i)=>{const t=qzView(q);
+  return `${i+1}. [Ch${q.cn}]${isW(q)?(en?' [MISSED]':'【錯過】'):''} ${t.q}\n`
+   +(en?'Options: ':'選項：')+t.opts.join(' / ')+'\n'
+   +(en?'Answer: ':'答案：')+t.opts[q.a]+'\n'
+   +(en?'Explanation: ':'解析：')+t.exp;});
+ return {text:rules+'\n\n'+(en?'=== Question bank ===':'=== 題庫 ===')+'\n\n'+items.join('\n\n'),n:list.length,missed:list.filter(isW).length};
+}
+async function copyText(t){
+ try{await navigator.clipboard.writeText(t);return true;}catch(e){}
+ const a=document.createElement('textarea');a.value=t;a.style.cssText='position:fixed;top:0;opacity:0';
+ document.body.appendChild(a);a.select();a.setSelectionRange(0,t.length);
+ let ok=false;try{ok=document.execCommand('copy');}catch(e){}
+ a.remove();return ok;
+}
+async function copyVoicePrompt(){
+ const r=voicePrompt(document.getElementById('qz-chap').value);
+ const ok=await copyText(r.text);
+ document.getElementById('qz-voice-note').textContent=ok
+  ?`已複製 ${r.n} 題（含 ${r.missed} 題錯題）。到 Claude App 開新對話，貼上並送出，再切到語音模式。`
+  :'複製失敗，請確認瀏覽器允許使用剪貼簿後再試一次。';
+}
+
 function startQuiz(review){
  review=review===true;
  const v=document.getElementById('qz-chap').value;
@@ -3061,7 +3114,8 @@ function finishQuiz(){
 }
 document.getElementById('qz-start').onclick=()=>startQuiz();
 document.getElementById('qz-review').onclick=()=>startQuiz(true);
-document.getElementById('qz-chap').addEventListener('change',()=>{updateEnNote();updateReviewBtn();});
+document.getElementById('qz-voice').onclick=copyVoicePrompt;
+document.getElementById('qz-chap').addEventListener('change',()=>{updateEnNote();updateReviewBtn();document.getElementById('qz-voice-note').textContent='';});
 document.getElementById('qz-en').checked = !!store.get().quizEn;
 document.getElementById('qz-en').addEventListener('change',()=>store.set(o=>{o.quizEn=qzEnOn();}));
 
