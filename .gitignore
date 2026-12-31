@@ -5,3 +5,6 @@ Chapter *.pdf
 # 系統／編輯器雜項
 .DS_Store
 Thumbs.db
+
+# 個人用 podcast（依教材製作，僅供個人使用，不上傳到公開 repo）
+podcast/
