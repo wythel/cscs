@@ -65,6 +65,7 @@
   .fc-ctrl{display:flex;gap:10px;justify-content:center;align-items:center;margin-top:16px;flex-wrap:wrap}
   .btn{background:var(--accent);color:#04121f;border:none;padding:10px 18px;border-radius:10px;font-weight:700;cursor:pointer;font-size:14px}
   .btn.ghost{background:transparent;color:var(--text);border:1px solid var(--line)}
+  .btn:disabled{opacity:.45;cursor:default}
   .btn.good{background:var(--good);color:#04121f} .btn.bad{background:var(--bad);color:#160404}
   .counter{color:var(--muted);font-size:13px;min-width:70px;text-align:center}
   /* quiz */
@@ -197,6 +198,7 @@
       <select id="qz-chap"></select>
       <label class="small muted" id="qz-en-wrap"><input type="checkbox" id="qz-en"> English only</label>
       <button class="btn" id="qz-start">開始測驗</button>
+      <button class="btn ghost" id="qz-review">練錯題（0）</button>
     </div>
     <p class="muted small" id="qz-en-note" style="margin:-6px 0 12px"></p>
     <div class="qwrap" id="qz-body"></div>
@@ -2840,7 +2842,7 @@ function renderDash(){
    g.appendChild(d);
  });
 }
-document.getElementById('wipe').onclick=()=>{if(confirm('確定清除所有進度？')){localStorage.removeItem(store.k);renderDash();}};
+document.getElementById('wipe').onclick=()=>{if(confirm('確定清除所有進度？')){localStorage.removeItem(store.k);renderDash();updateReviewBtn();}};
 
 /* Plan */
 function renderPlan(){
@@ -2926,7 +2928,40 @@ document.getElementById('fc-en').checked = !!store.get().cardsEn;
 document.getElementById('fc-en').onchange=()=>{store.set(o=>{o.cardsEn=fcEnOn();});fcSyncUI();showCard();};
 
 /* Quiz */
-let qz={list:[],i:0,correct:0,chap:null,en:false};
+let qz={list:[],i:0,correct:0,chap:null,en:false,review:false,missed:[]};
+
+/* 錯題本：存在 store 的 o.wrong[key] = {m:錯過次數, s:目前連對次數, ts}。
+   key 由章號＋中文題幹算出，不用題目索引，增刪題目才不會對錯題；改題幹則該題舊紀錄失效。 */
+const WRONG_CLEAR=3; /* 連續答對幾次移出錯題本 */
+function wrongKey(n,q){let h=5381;for(let i=0;i<q.q.length;i++)h=((h*33)^q.q.charCodeAt(i))>>>0;return n+':'+h.toString(36);}
+function quizPool(v){
+ const list=[];
+ CH.forEach(x=>{if(v==='all'||String(x.n)===String(v)){x.quiz.forEach(q=>list.push({...q,cn:x.n}));}});
+ return list;
+}
+/* 題庫有少數同章同題幹的重複題，共用一筆紀錄，練習時只出現一次 */
+function wrongPool(v){
+ const w=store.get().wrong||{},seen=new Set();
+ return quizPool(v).filter(q=>{const k=wrongKey(q.cn,q);if(!w[k]||seen.has(k))return false;seen.add(k);return true;});
+}
+function updateReviewBtn(){
+ const n=wrongPool(document.getElementById('qz-chap').value).length;
+ const b=document.getElementById('qz-review');
+ b.textContent=`練錯題（${n}）`;b.disabled=n===0;
+}
+/* 記錄作答結果；回傳該題紀錄（不在錯題本則 null），剛達標移出時帶 cleared */
+function recordAnswer(q,ok){
+ const k=wrongKey(q.cn,q);let res=null;
+ store.set(o=>{
+  const w=o.wrong=o.wrong||{};let e=w[k];
+  if(!ok){e=w[k]={m:((e&&e.m)||0)+1,s:0,ts:Date.now()};res=e;}
+  else if(e){e.s=(e.s||0)+1;res=e;if(e.s>=WRONG_CLEAR){delete w[k];res={...e,cleared:true};}}
+ });
+ updateReviewBtn();
+ return res;
+}
+function removeWrong(q){store.set(o=>{if(o.wrong)delete o.wrong[wrongKey(q.cn,q)];});updateReviewBtn();}
+function esc(t){return String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 
 /* 英文模式：只在該題確實有通過校驗的英文版時才切換，否則個別題退回中文 */
 function qzEnOn(){return !!document.getElementById('qz-en').checked;}
@@ -2947,15 +2982,21 @@ function updateEnNote(){
  }
 }
 
-function startQuiz(){
+function startQuiz(review){
+ review=review===true;
  const v=document.getElementById('qz-chap').value;
- let list=[];
- CH.forEach(x=>{if(v==='all'||String(x.n)===String(v)){x.quiz.forEach(q=>list.push({...q,cn:x.n}));}});
+ const list=review?wrongPool(v):quizPool(v);
+ if(!list.length)return;
  // shuffle
  for(let i=list.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[list[i],list[j]]=[list[j],list[i]];}
- qz={list,i:0,correct:0,chap:v,en:qzEnOn()};
+ qz={list,i:0,correct:0,chap:v,en:qzEnOn(),review,missed:[]};
  store.set(o=>{o.quizEn=qz.en;});
  renderQ();
+}
+function wrongTag(q,en){
+ const e=(store.get().wrong||{})[wrongKey(q.cn,q)];
+ if(!e)return '';
+ return ' <span class="small muted">'+(en?`Missed ${e.m}× · streak ${e.s}/${WRONG_CLEAR}`:`錯過 ${e.m} 次 · 已連對 ${e.s}/${WRONG_CLEAR}`)+'</span>';
 }
 function renderQ(){
  const b=document.getElementById('qz-body');
@@ -2963,9 +3004,10 @@ function renderQ(){
  const q=qz.list[qz.i], vw=qzView(q), en=qz.en;
  const prog = en ? `Question ${qz.i+1} of ${qz.list.length} · ${qz.correct} correct`
                  : `第 ${qz.i+1} / ${qz.list.length} 題 · 目前答對 ${qz.correct}`;
- let h=`<div class="progress">${prog}　<span class="pill">Ch${q.cn}</span></div>`;
+ let h=`<div class="progress">${prog}　<span class="pill">Ch${q.cn}</span>${wrongTag(q,en)}</div>`;
  h+=`<div class="card"><div style="font-weight:700;margin-bottom:6px">${vw.q}</div><div id="opts"></div><div id="exp"></div>
-   <div style="margin-top:12px"><button class="btn" id="qz-next" style="display:none">${en?'Next →':'下一題 →'}</button></div></div>`;
+   <div style="margin-top:12px"><button class="btn" id="qz-next" style="display:none">${en?'Next →':'下一題 →'}</button>
+   <button class="btn ghost" id="qz-rm" style="display:none">${en?'Got it, remove from missed':'我會了，移出錯題本'}</button></div></div>`;
  b.innerHTML=h;
  const opts=document.getElementById('opts');
  vw.opts.forEach((t,i)=>{const el=document.createElement('button');el.className='opt';el.textContent=t;
@@ -2978,29 +3020,48 @@ function answer(i,el){
  opts.forEach((o,idx)=>{o.onclick=null;o.classList.add('dim');
    if(idx===q.a)o.classList.add('correct');});
  if(i===q.a){qz.correct++;el.classList.remove('dim');}
- else{el.classList.add('wrong');el.classList.remove('dim');}
+ else{el.classList.add('wrong');el.classList.remove('dim');qz.missed.push(q);}
+ const rec=recordAnswer(q,i===q.a);
  const vw=qzView(q), en=qz.en;
  const head = i===q.a ? (en?'✓ Correct':'✓ 正確')
                       : ((en?'✗ Correct answer: ':'✗ 正解：')+vw.opts[q.a]);
- document.getElementById('exp').innerHTML=`<div class="exp"><b>${head}</b><br>${vw.exp}</div>`;
+ document.getElementById('exp').innerHTML=`<div class="exp"><b>${head}</b><br>${vw.exp}</div><p class="small muted" id="qz-rec"></p>`;
+ if(rec){
+  const line=document.getElementById('qz-rec'), rm=document.getElementById('qz-rm');
+  if(rec.cleared)line.textContent=en?`${WRONG_CLEAR} correct in a row. Removed from missed questions.`:`已連續答對 ${WRONG_CLEAR} 次，移出錯題本。`;
+  else{
+   line.textContent=en?`In missed questions · streak ${rec.s}/${WRONG_CLEAR}`:`已在錯題本 · 連對 ${rec.s}/${WRONG_CLEAR}`;
+   rm.style.display='inline-block';
+   rm.onclick=()=>{removeWrong(q);rm.style.display='none';line.textContent=en?'Removed from missed questions.':'已移出錯題本。';};
+  }
+ }
  document.getElementById('qz-next').style.display='inline-block';
 }
 function finishQuiz(){
  const pct=Math.round(qz.correct/qz.list.length*100);
- if(qz.chap!=='all'){store.set(o=>{const s=chState(o,Number(qz.chap));s.quiz={pct,correct:qz.correct,total:qz.list.length,ts:Date.now()};});}
+ if(!qz.review&&qz.chap!=='all'){store.set(o=>{const s=chState(o,Number(qz.chap));s.quiz={pct,correct:qz.correct,total:qz.list.length,ts:Date.now()};});}
  const en=qz.en;
- const msg = en
+ const left=wrongPool(document.getElementById('qz-chap').value).length;
+ const msg = qz.review
+   ? (en?`${left} missed question${left===1?'':'s'} left in this range. Each clears after ${WRONG_CLEAR} correct in a row.`
+        :`此範圍還有 ${left} 題錯題，每題連續答對 ${WRONG_CLEAR} 次就會移出。`)
+   : en
    ? (pct>=80?'Solid. Move on to the next chapter.':pct>=60?'Borderline — review the items you missed.':'Reread the chapter, then retake this quiz.')
    : (pct>=80?'很穩！可進入下一章。':pct>=60?'及格邊緣，錯題回頭讀原文。':'建議重讀本章後再測一次。');
  document.getElementById('qz-body').innerHTML=
    `<div class="result card"><div class="score">${pct}%</div>
     <p>${en?`${qz.correct} of ${qz.list.length} correct`:`答對 ${qz.correct} / ${qz.list.length} 題`}</p>
     <p class="muted small">${msg}</p>
-    <button class="btn" onclick="startQuiz()">${en?'Retake':'再測一次'}</button></div>`;
+    ${qz.review?'':`<button class="btn" onclick="startQuiz()">${en?'Retake':'再測一次'}</button>`}
+    ${left?`<button class="btn ghost" onclick="startQuiz(true)">${en?'Practice missed':'練錯題'}（${left}）</button>`:''}</div>`
+   +(qz.missed.length?`<h3>${en?'Missed this time':'這次答錯的題目'}</h3>`+qz.missed.map(q=>{const v=qzView(q);
+     return `<div class="card" style="margin-bottom:12px"><span class="pill">Ch${q.cn}</span> <b>${v.q}</b>
+      <div class="exp"><b>${en?'Correct answer: ':'正解：'}${esc(v.opts[q.a])}</b><br>${v.exp}</div></div>`;}).join(''):'');
  renderDash();
 }
-document.getElementById('qz-start').onclick=startQuiz;
-document.getElementById('qz-chap').addEventListener('change',updateEnNote);
+document.getElementById('qz-start').onclick=()=>startQuiz();
+document.getElementById('qz-review').onclick=()=>startQuiz(true);
+document.getElementById('qz-chap').addEventListener('change',()=>{updateEnNote();updateReviewBtn();});
 document.getElementById('qz-en').checked = !!store.get().quizEn;
 document.getElementById('qz-en').addEventListener('change',()=>store.set(o=>{o.quizEn=qzEnOn();}));
 
@@ -3023,7 +3084,7 @@ fillChapSel(document.getElementById('nt-chap'),false);
 fillChapSel(document.getElementById('fc-chap'),true);
 fcSyncUI();
 fillChapSel(document.getElementById('qz-chap'),true);
-updateEnNote();
+updateEnNote();updateReviewBtn();
 renderPlan();renderDash();loadDeck();
 
 /* ============ service worker（離線 + 免強制重整） ============ */
